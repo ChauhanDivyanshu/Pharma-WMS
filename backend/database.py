@@ -339,7 +339,18 @@ def init_db():
             raise RuntimeError("Database schema is not migrated; run `alembic upgrade head` before startup")
         revision = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
         if revision != SCHEMA_REVISION:
-            raise RuntimeError(f"Unsupported database revision {revision!r}; expected {SCHEMA_REVISION!r}")
+            # Do not print database URLs: they may contain credentials. For SQLite,
+            # report the concrete file so migrations are applied to the same DB.
+            if db_engine.url.drivername.startswith("sqlite") and db_engine.url.database not in (None, ":memory:"):
+                target = f" SQLite file: {os.path.abspath(db_engine.url.database)}."
+            else:
+                target = " Check the configured DATABASE_URL (do not share credentials)."
+            raise RuntimeError(
+                f"Unsupported database revision {revision!r}; expected {SCHEMA_REVISION!r}."
+                f"{target} Stop the server and back up the database; in the same environment, "
+                "inspect `python -m alembic current` and `python -m alembic heads`, then "
+                "run `python -m alembic upgrade head` only for a supported older revision."
+            )
 
 
 @event.listens_for(OrmSession, "before_flush")

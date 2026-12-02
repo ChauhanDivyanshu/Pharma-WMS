@@ -1,5 +1,7 @@
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -91,6 +93,25 @@ class SQLiteCompatibilityMigrationTests(unittest.TestCase):
                 )
             finally:
                 connection.close()
+
+    def test_old_revision_reports_database_and_safe_migration_instructions(self):
+        with tempfile.TemporaryDirectory(prefix="pharma-wms-revision-") as temp_dir:
+            db_path = Path(temp_dir) / "old.sqlite"
+            env = dict(os.environ, WMS_ENV="test", DATABASE_URL=f"sqlite:///{db_path.as_posix()}")
+            with patch.dict(os.environ, env, clear=False):
+                command.upgrade(Config(str(ALEMBIC_CONFIG)), "0002_legacy_sqlite_columns")
+            result = subprocess.run(
+                [sys.executable, "-c", "from database import init_db; init_db()"],
+                cwd=BACKEND_DIR, env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(str(db_path), result.stderr)
+            self.assertIn("0002_legacy_sqlite_columns", result.stderr)
+            self.assertIn("0003_inward_carton_drafts", result.stderr)
+            self.assertIn("back up the database", result.stderr)
+            self.assertIn("alembic upgrade head", result.stderr)
+            with sqlite3.connect(db_path) as connection:
+                self.assertEqual(connection.execute("SELECT version_num FROM alembic_version").fetchone()[0], "0002_legacy_sqlite_columns")
 
     def test_compatibility_revision_refuses_unrecognized_database_without_mutation(self):
         with tempfile.TemporaryDirectory(prefix="pharma-wms-unrecognized-") as temp_dir:
