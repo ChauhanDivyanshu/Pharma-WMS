@@ -1,5 +1,7 @@
 # Pharma WMS backend runtime
 
+For an existing checkout with missing QR dependencies, migration revision mismatch, or login/API errors, see [Windows troubleshooting](../docs/windows-troubleshooting.md).
+
 ## Local development on Windows
 
 Use the WMS backend virtual environment explicitly. Run these commands in one
