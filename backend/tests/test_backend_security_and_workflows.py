@@ -356,6 +356,18 @@ class BackendWorkflowTests(unittest.TestCase):
         self.assertEqual(item["rate"], 8.0)
         self.assertEqual(parsed["filtered_non_stock_lines"][0]["amount"], 4500.0)
 
+    def test_incomplete_rows_are_reviewable_and_service_hsn_is_not_stock(self):
+        parsed = parse_mask_invoice_text(
+            "S.N. HSN Code Product Name OLD MRP Pack Batch Mfg. Exp. Qty\n"
+            "1. 30049099 ABC TAB unreadable data\n"
+            "2. 996519 TAB TRANSPORT CHARGES 0.00 100.00\n"
+            "CLASS TOTAL\n"
+        )
+        self.assertEqual(len(parsed["inventory_items"]), 1)
+        self.assertEqual(parsed["inventory_items"][0]["product_name"], "ABC TAB unreadable data")
+        self.assertIsNone(parsed["inventory_items"][0]["batch_number"])
+        self.assertEqual(len(parsed["filtered_non_stock_lines"]), 1)
+
     def test_native_pdf_and_docx_document_text_extraction(self):
         import fitz
         from reportlab.pdfgen import canvas

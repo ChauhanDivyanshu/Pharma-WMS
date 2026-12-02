@@ -782,9 +782,10 @@ def parse_mask_invoice_text(text: str) -> dict:
             product_name = row_match.group("product").strip() if row_match else description
             if not product_name:
                 continue
-            is_medicine = hsn.startswith("3004") or bool(
+            # Service charges must never be classified as stock based on their description.
+            is_medicine = not hsn.startswith("99") and (hsn.startswith("30") or bool(
                 re.search(r"\b(?:CAPS?|TABS?|OINT|INJ|SYR|SUSP|DROP|GEL|CREAM)\b", product_name, re.I)
-            )
+            ))
             if not is_medicine:
                 amounts = re.findall(r"\d[\d,]*\.\d{2}", raw_line)
                 non_stock_lines.append({
@@ -795,6 +796,14 @@ def parse_mask_invoice_text(text: str) -> dict:
                 })
                 continue
             if not row_match:
+                # Do not silently lose a recognizable row when its column layout differs.
+                inventory_items.append({
+                    "line_no": len(inventory_items) + 1, "product_name": product_name[:150],
+                    "hsn_code": hsn, "batch_number": None, "mfg_date": None,
+                    "expiry_date": None, "declared_strips": None, "case_count": None,
+                    "strips_per_case": None, "pack_size": None, "rate": None,
+                    "mrp": None, "allocated_space": None, "review_required": True,
+                })
                 continue
             inventory_items.append({
                 "line_no": len(inventory_items) + 1,
