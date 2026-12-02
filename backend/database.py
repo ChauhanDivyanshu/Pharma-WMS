@@ -8,7 +8,7 @@ engine = None
 _configured_url = None
 SessionLocal = sessionmaker(autocommit=False, autoflush=False)
 Base = declarative_base()
-SCHEMA_REVISION = "0002_legacy_sqlite_columns"
+SCHEMA_REVISION = "0003_inward_carton_drafts"
 
 
 class User(Base):
@@ -279,6 +279,15 @@ class InwardReceiptLine(Base):
     pack_size = Column(String(50), nullable=True)
     review_status = Column(String(30), nullable=False, default="PENDING_REVIEW")
     receipt = relationship("InwardReceipt", back_populates="lines")
+
+
+class InwardCartonDraft(Base):
+    __tablename__ = "inward_carton_drafts"
+    id = Column(Integer, primary_key=True)
+    line_id = Column(Integer, ForeignKey("inward_receipt_lines.id"), nullable=False, index=True)
+    qr_code = Column(String(100), unique=True, nullable=False)
+    quantity = Column(Integer, nullable=False)
+    carton_id = Column(Integer, ForeignKey("cartons.id"), nullable=True, unique=True)
 
 
 class RevokedToken(Base):

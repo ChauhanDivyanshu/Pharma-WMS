@@ -74,7 +74,7 @@ class SQLiteCompatibilityMigrationTests(unittest.TestCase):
                 product,
                 ("Legacy Product", "LEGACY-1", "3004", "Formulation", "10x10", None),
             )
-            self.assertEqual(revision, "0002_legacy_sqlite_columns")
+            self.assertEqual(revision, "0003_inward_carton_drafts")
 
             # Re-running the migration is idempotent and preserves the same rows.
             with patch.dict(os.environ, env, clear=False):

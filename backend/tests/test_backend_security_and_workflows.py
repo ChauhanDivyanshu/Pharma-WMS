@@ -205,7 +205,9 @@ class BackendWorkflowTests(unittest.TestCase):
                 "/api/dispatch/prepare-dispatch?challan_number=NO-ORDER",
                 headers={"Authorization": f"Bearer {dispatcher_token}"},
             ).status_code, 404)
-            malformed = operator_token[:-1] + ("A" if operator_token[-1] != "A" else "B")
+            token_parts = operator_token.split(".")
+            token_parts[2] = ("A" if token_parts[2][0] != "A" else "B") + token_parts[2][1:]
+            malformed = ".".join(token_parts)
             self.assertEqual(client.get(
                 "/api/inventory/items",
                 headers={"Authorization": f"Bearer {malformed}"},
@@ -471,7 +473,7 @@ class BackendWorkflowTests(unittest.TestCase):
         db = SessionLocal()
         try:
             db.add(Product(name="TEST MED TAB", sku="TEST-001", hsn_code="30049099"))
-            db.add(Location(name="TEST-RACK-01", floor="Ground Floor", rack_code="TEST-RACK-01"))
+            db.add(Location(name="TEST-RACK-01", floor="Basement", rack_code="TEST-RACK-01"))
             receipt = InwardReceipt(status="DRAFT", created_by="operator", invoice_number="INV-TEST")
             db.add(receipt)
             db.commit()
@@ -503,27 +505,70 @@ class BackendWorkflowTests(unittest.TestCase):
                 ).first().id
             finally:
                 db.close()
+            missing_reason = client.post("/api/inward/verify-carton-item", headers=operator_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id,
+                "carton_quantities": [1, 2, 1, 3], "allocated_space": "TEST-RACK-01",
+            })
+            self.assertEqual(missing_reason.status_code, 422)
+            legacy_count = client.post("/api/inward/verify-carton-item", headers=operator_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id, "total_quantity": 7,
+                "carton_count": 4, "allocated_space": "TEST-RACK-01",
+            })
+            self.assertEqual(legacy_count.status_code, 422)
             count = client.post("/api/inward/verify-carton-item", headers=operator_headers, json={
                 "receipt_id": receipt_id,
                 "line_id": line_id,
-                "total_quantity": 7,
-                "carton_count": 4,
+                "carton_quantities": [1, 2, 1, 3],
+                "discrepancy_reason": "Extra unit received",
                 "allocated_space": "TEST-RACK-01",
             })
             self.assertEqual(count.status_code, 200, count.text)
             self.assertFalse(count.json()["stock_posted"])
+            snapshot = client.get(f"/api/inward/{receipt_id}", headers=operator_headers)
+            self.assertEqual(snapshot.status_code, 200, snapshot.text)
+            draft_qrs = [d["qr_code"] for d in snapshot.json()["lines"][0]["cartons"]]
+            self.assertEqual(len(set(draft_qrs)), 4)
+            repeated_count = client.post("/api/inward/verify-carton-item", headers=operator_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id, "carton_quantities": [7],
+                "allocated_space": "TEST-RACK-01", "discrepancy_reason": "extra"
+            })
+            self.assertEqual(repeated_count.status_code, 409)
+            same_actor = client.post("/api/inward/physical-verification", headers=operator_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id, "actual_quantity": 7,
+                "carton_quantities": [1, 2, 1, 3],
+            })
+            self.assertEqual(same_actor.status_code, 403)
+            reset = client.post(f"/api/inward/{receipt_id}/lines/{line_id}/recount", headers=operator_headers, json={"reason": "Count correction"})
+            self.assertEqual(reset.status_code, 200, reset.text)
+            self.assertEqual(reset.json()["invalidated_qr_count"], 4)
+            recounted = client.post("/api/inward/verify-carton-item", headers=operator_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id, "carton_quantities": [1, 2, 1, 3],
+                "allocated_space": "TEST-RACK-01", "discrepancy_reason": "Extra unit received"
+            })
+            self.assertEqual(recounted.status_code, 200, recounted.text)
+            replacement = client.get(f"/api/inward/{receipt_id}", headers=operator_headers).json()["lines"][0]["cartons"]
+            replacement_qrs = [d["qr_code"] for d in replacement]
+            self.assertFalse(set(draft_qrs) & set(replacement_qrs))
+            draft_qrs = replacement_qrs
             checker_token = self._login(client, "admin")
             checker_headers = {"Authorization": f"Bearer {checker_token}"}
+            wrong_cartons = client.post("/api/inward/physical-verification", headers=checker_headers, json={
+                "receipt_id": receipt_id, "line_id": line_id, "actual_quantity": 7,
+                "carton_quantities": [2, 2, 2, 1],
+            })
+            self.assertEqual(wrong_cartons.status_code, 409)
             checked = client.post("/api/inward/physical-verification", headers=checker_headers, json={
                 "receipt_id": receipt_id,
                 "line_id": line_id,
                 "expected_quantity": 6,
                 "actual_quantity": 7,
+                "carton_quantities": [1, 2, 1, 3],
                 "checker_name": "forged-name-is-ignored",
                 "checker_role": "operator",
             })
             self.assertEqual(checked.status_code, 200, checked.text)
             self.assertEqual(checked.json()["variance"], 1)
+            self.assertEqual(client.post(f"/api/inward/{receipt_id}/lines/{line_id}/recount", headers=operator_headers, json={"reason":"late"}).status_code, 409)
             pre_post_db = SessionLocal()
             try:
                 self.assertEqual(pre_post_db.query(Carton).count(), 0)
@@ -559,6 +604,8 @@ class BackendWorkflowTests(unittest.TestCase):
             self.assertEqual(posted.status_code, 200, posted.text)
             self.assertFalse(posted.json()["rfid_encoded"])
             self.assertEqual(len(posted.json()["cartons"]), 4)
+            self.assertEqual([c["qr_code"] for c in posted.json()["cartons"]], draft_qrs)
+            self.assertEqual(client.post(f"/api/inward/{receipt_id}/post-grn", headers=checker_headers).status_code, 409)
             label = client.get(
                 f"/api/labels/carton/{posted.json()['cartons'][0]['id']}",
                 headers=checker_headers,
@@ -568,6 +615,7 @@ class BackendWorkflowTests(unittest.TestCase):
             self.assertEqual(label.json()["printer_status"], "NOT_CONFIGURED")
             stock_db = SessionLocal()
             try:
+                self.assertEqual(sorted(row.current_quantity for row in stock_db.query(Carton).all()), [1, 1, 2, 3])
                 self.assertEqual(sum(row.current_quantity for row in stock_db.query(Carton).all()), 7)
                 self.assertEqual(
                     stock_db.query(StockLedger).filter_by(action="INWARD_GRN_CARTON").count(),

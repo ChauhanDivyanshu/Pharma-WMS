@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { apiFetch, apiJson } from "../lib/api";
+import InwardReceiptWorkflow from "./InwardReceiptWorkflow";
 
 const emptyLine = () => ({ product_name: "", batch_number: "", declared_quantity: "", hsn_code: "", mfg_date: "", expiry_date: "", carton_count: "", location: "", rate: "", mrp: "", pack_size: "" });
 
@@ -45,12 +46,14 @@ function WorkflowSteps({ currentStep }) {
   );
 }
 
-export function InwardGRNView() {
+export function InwardGRNView({ userRole }) {
   const [invoice, setInvoice] = useState(null);
   const [lines, setLines] = useState([]);
   const [reviewResult, setReviewResult] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [openReceipt, setOpenReceipt] = useState("");
+  const [receiptInput, setReceiptInput] = useState("");
 
   const handleUpload = async (event) => {
     const file = event.target.files?.[0];
@@ -61,6 +64,7 @@ export function InwardGRNView() {
     setInvoice(null);
     setLines([]);
     setReviewResult(null);
+    setOpenReceipt("");
     try {
       const body = new FormData();
       body.append("file", file);
@@ -121,7 +125,10 @@ export function InwardGRNView() {
           body: JSON.stringify({ lines: reviewedLines }),
         },
       );
-      setReviewResult(await apiJson(response));
+      const reviewed = await apiJson(response);
+      setReviewResult(reviewed);
+      setOpenReceipt(String(reviewed.receipt_id));
+      setReceiptInput(String(reviewed.receipt_id));
     } catch (reviewError) {
       setError(reviewError.message);
     } finally {
@@ -141,7 +148,8 @@ export function InwardGRNView() {
 
   return (
     <div className="space-y-6">
-      <WorkflowSteps currentStep={invoice ? 1 : 0} />
+      <WorkflowSteps currentStep={reviewResult ? 1 : 0} />
+      <div className="flex flex-wrap items-end gap-2 rounded border bg-white p-4"><label className="text-sm">Resume reviewed receipt by ID<input className="ml-2 rounded border px-3 py-2" type="number" min="1" value={receiptInput} onChange={e => setReceiptInput(e.target.value)} /></label><button className="rounded border px-3 py-2 text-sm" onClick={() => setOpenReceipt(receiptInput)} disabled={!/^[1-9]\d*$/.test(receiptInput)}>Open receipt</button><span className="text-sm text-slate-600">Use the receipt ID to continue after sign-in or refresh.</span></div>
 
       <section className="rounded-md border border-light-outline-variant bg-light-surface-container-lowest p-5">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-light-surface-container pb-4">
@@ -213,7 +221,6 @@ export function InwardGRNView() {
                       ["HSN code", "hsn_code", "text"],
                       ["Manufacturing date", "mfg_date", "text"],
                       ["Expiry date", "expiry_date", "text"],
-                      ["Carton count", "carton_count", "number"],
                       ["Pack size", "pack_size", "text"],
                       ["Rate", "rate", "number"],
                       ["MRP", "mrp", "number"],
@@ -235,7 +242,7 @@ export function InwardGRNView() {
                         />
                       </label>
                     ))}
-                    {!reviewResult && <button type="button" onClick={() => setLines((current) => current.filter((_, i) => i !== index))} className="text-left text-sm text-red-700">Remove line</button>}
+                    {!reviewResult && <div className="sm:col-span-2 xl:col-span-4 flex justify-end border-t pt-3"><button type="button" onClick={() => { if (window.confirm(`Remove ${line.product_name || "this invoice line"}? This cannot be undone.`)) setLines((current) => current.filter((_, i) => i !== index)); }} className="rounded border border-red-300 px-3 py-1 text-sm text-red-700">Remove this line…</button></div>}
                   </div>
                 ))}
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -275,6 +282,8 @@ export function InwardGRNView() {
         </div>
       )}
 
+      {openReceipt && <InwardReceiptWorkflow receiptId={openReceipt} userRole={userRole} />}
+
       <section className="flex items-start gap-3 rounded-md border border-warning bg-warning-container p-4 text-on-warning-container">
         <span className="material-symbols-outlined" aria-hidden="true">
           info
@@ -282,8 +291,7 @@ export function InwardGRNView() {
         <div>
           <p className="font-label text-label-md">RFID and putaway status</p>
           <p className="mt-1 font-body text-body-sm">
-            The current backend has no RFID encode or rack-putaway endpoint.
-            No tag is written and no location is confirmed from this screen.
+            QR labels use your browser print dialog; scan each printed label and physically confirm putaway. RFID encoding and hardware readback are not implemented.
           </p>
         </div>
       </section>

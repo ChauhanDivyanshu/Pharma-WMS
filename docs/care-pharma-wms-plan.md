@@ -23,7 +23,7 @@ Alphabetical placement ek suggestion hai, product category, approved storage con
 - Product name + batch existing identity hai, lekin names duplicate/spelling variation ho sakte hain. Stable internal product ID, verified aliases aur product+batch uniqueness add karni hogi; name alone ko trusted key na banayein.
 - Physical stock, reserved stock aur available = physical − reserved ko alag rakhein. Picking par reserve; dispatch par actual physical deduction; cancellation/reversal par reservation release. Ledger aur balances ek atomic transaction mein update hon.
 
-**Current gap:** code ki existing picking implementation carton `current_quantity` ko pick ke waqt ghata deti hai; separate physical/reserved balance above design ki tarah implemented nahi hai. Open inner-box/pack conversions aur individual remaining bottles ka complete model bhi nahi hai. GRN abhi total ko carton count se automatically divide karta hai; actual unequal carton quantities verified nahi hoti. Isliye is demo par actual inventory manage na karein.
+**Current gap:** code ki existing picking implementation carton `current_quantity` ko pick ke waqt ghata deti hai; separate physical/reserved balance above design ki tarah implemented nahi hai. Open inner-box/pack conversions aur individual remaining bottles ka complete model bhi nahi hai. New inward flow mein per-carton quantities manually enter aur independent checker confirm karta hai; older reviewed receipts ko new carton draft workflow mein automatically migrate nahi kiya gaya. Isliye is demo par actual inventory manage na karein.
 
 ## 3. Inward se dispatch tak target process
 
@@ -39,7 +39,7 @@ Alphabetical placement ek suggestion hai, product category, approved storage con
 
 - QR payload internal unique carton/box ID ho sakta hai; QR aur RFID EPC same cheez nahi. Zebra printer ki DPI, media, connectivity aur QR scan test on-site karein.
 - GS1 EPC banane se pehle valid company prefix, product identifier, partition, serial allocation aur tag compatibility validate karna hoga. Unsupported/fake EPC ya print command ko actual encoded tag na bataayein. Printing, encoding aur readback ke failures separately show hon.
-- Current repository QR identifier generate karti hai, lekin is screen se QR image / Zebra printing / RFID encoding aur hardware readback supported nahi hain. Yeh labels ka complete operational solution nahi hai.
+- Current inward screen per-carton QR image browser print dialog se print kar sakti hai. Yeh printer response ya scan/readback confirm nahi karta; Zebra direct integration aur RFID encoding supported nahi hain. Physical label ko manually scan-check karein.
 - OCR 100% guaranteed nahi: scanned quality, language, merged rows aur vendor format matter karte hain. Human review essential; unknown fields blank rakhein. Saved draft stock nahi hai. PDF size max 20 MiB, maximum 30 pages; scanned PDF/image ke liye separately installed Tesseract required.
 - Attached selectable-text PDFs par local test: purchase invoice 1 item, sale bill 12 items, aur invoice 1 PDF 1 item + 2 non-stock charges candidates. Ye bas extraction smoke test hai, correctness guarantee ya scanned-document benchmark nahi. Sales bill ko inward ke roop mein post na karein; challan import workflow abhi complete nahi.
 
@@ -54,7 +54,7 @@ Existing code ka schema aur endpoints target se different hain; migrations aur w
 ## 6. Demo: current code mein kya dekh sakte hain?
 
 - Login, dashboard, supplier-document upload aur editable extracted invoice candidates; missing rows manually add/remove; excluded charge candidates visible; review save creates a draft and **does not post stock**.
-- Existing APIs mein physical count/check/post aur carton transfer ke parts hain, lekin complete end-to-end workflow UI, product/location setup, variance approvals and safe carton-level quantities available nahi. Other screens/code exist but they are not an acceptance-tested complete warehouse process.
+- Inward mein reviewed invoice table, per-carton count, draft QR print, independent checker, variance approval aur atomic GRN posting available hai. Admin approved product/location master create kar sakta hai. Independent check se pehle count reset/recount ho sakta hai; purane QR invalid hote hain aur printed labels physically remove karne honge. Independent check ke baad correction workflow abhi available nahi: administrator ko escalate karein. Other workflows acceptance-tested complete warehouse process nahi hain.
 - No production printer/RFID connection, no guaranteed OCR, no complete PDF challan import, unit conversions, full two-step transfer or reservation-based dispatch. Demo data ko real data se na milayein.
 
 ## 7. Windows par isolated local setup
@@ -76,7 +76,7 @@ $env:CORS_ALLOWLIST = 'http://localhost:3000'
 # Password prompt par unique 12+ character password enter aur confirm karein.
 .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
-Agar user already exists toh `manage_user.py` step repeat na karein. Secret same backend session mein rahe. Local development ke liye restart ke baad naya secret purane sessions invalidate karta hai.
+Doosra `admin` user (checker) aur alag `superadmin` user (variance approval) bhi `manage_user.py` se create karein; har account ka unique password rakhein. Agar user already exists toh us user ka `manage_user.py` step repeat na karein. `alembic upgrade head` ke liye database backup pehle lein. Existing incomplete receipts jinke paas per-carton draft IDs nahi hain unka GRN block hoga; migration/recount ke liye administrator se reviewed procedure banwayein. Secret same backend session mein rahe. Local development ke liye restart ke baad naya secret purane sessions invalidate karta hai.
 
 **Window 2 — frontend**
 ```powershell
@@ -84,7 +84,7 @@ cd frontend
 npm ci
 npm run dev
 ```
-`http://localhost:3000` par Admin role, `demo_admin` aur chosen password se login karein. Supplier inward screen mein purchase invoice select karein, har value source se verify karein, missing lines add karein aur review save karein. Yeh demo stock post nahi karega. API documentation local machine par `http://127.0.0.1:8000/docs` hai. Sales PDFs customer challan ke examples hain, purchase receipt nahi.
+`http://localhost:3000` par Admin role, `demo_admin` aur chosen password se login karein. Supplier inward screen mein purchase invoice select karein, har value source se verify karein, missing lines add karein aur review save karein. Receipt ID note karein. Table ke neeche har physical carton ki quantity comma-separated enter karein (ek carton mein 1800 = `1800`, do cartons = `1800,1200`); units invoice wali hi hon. Admin pehle approved product master aur basement location create kare. Count save karke har QR browser print dialog se print aur physically scan karein. Phir alag authorized admin account se sign in karke receipt ID reopen, har quantity independently enter aur check karein. Invoice aur physical total differ ho to reason mandatory hai aur third authorized superadmin se variance approval chahiye; checker wapas sign in karke GRN submit karta hai. Successful GRN ke baad hi stock inventory mein dikhega. QR print success / label lagna system automatically confirm nahi karta. Interactive API docs is build mein disabled hain. Sales PDFs customer challan ke examples hain, purchase receipt nahi.
 
 **Tests:** backend `python -m unittest discover -s tests -v` (venv Python use karein); frontend `npm run build`. PostgreSQL concurrency, real scans/printer, backup/restore, permissions aur warehouse UAT abhi separately karni hogi.
 
