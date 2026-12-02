@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { apiFetch, apiJson } from "../lib/api";
 
+const emptyLine = () => ({ product_name: "", batch_number: "", declared_quantity: "", hsn_code: "", mfg_date: "", expiry_date: "", carton_count: "", location: "", rate: "", mrp: "", pack_size: "" });
+
 const inwardSteps = [
   "Supplier invoice",
   "Physical verification",
@@ -213,6 +215,8 @@ export function InwardGRNView() {
                       ["Expiry date", "expiry_date", "text"],
                       ["Carton count", "carton_count", "number"],
                       ["Pack size", "pack_size", "text"],
+                      ["Rate", "rate", "number"],
+                      ["MRP", "mrp", "number"],
                     ].map(([label, key, type]) => (
                       <label key={key} className="block">
                         <span className="mb-1 block font-label text-label-sm text-light-on-surface-variant">
@@ -220,7 +224,9 @@ export function InwardGRNView() {
                         </span>
                         <input
                           type={type}
-                          min={type === "number" ? "1" : undefined}
+                          min={type === "number" ? "0" : undefined}
+                          step={type === "number" ? "any" : undefined}
+                          disabled={!!reviewResult}
                           value={line[key]}
                           onChange={(event) =>
                             updateLine(index, key, event.target.value)
@@ -229,6 +235,7 @@ export function InwardGRNView() {
                         />
                       </label>
                     ))}
+                    {!reviewResult && <button type="button" onClick={() => setLines((current) => current.filter((_, i) => i !== index))} className="text-left text-sm text-red-700">Remove line</button>}
                   </div>
                 ))}
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -251,6 +258,8 @@ export function InwardGRNView() {
                 manual review; no inventory was created.
               </p>
             )}
+            {!reviewResult && <button type="button" onClick={() => setLines((current) => [...current, emptyLine()])} className="rounded border border-light-primary px-4 py-2 text-sm text-light-primary">+ Add invoice line manually</button>}
+            {(invoice.filtered_non_stock_lines || []).length > 0 && <div className="rounded border border-warning p-3 text-sm"><strong>Excluded candidates — check against invoice</strong><ul>{invoice.filtered_non_stock_lines.map((item, i) => <li key={i}>{item.description} · HSN {item.hsn || "unknown"} · amount {item.amount ?? "unknown"}</li>)}</ul></div>}
           </div>
         )}
       </section>
