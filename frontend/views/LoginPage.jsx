@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { apiFetch, apiJson } from "../lib/api";
 
 export default function LoginPage({ onLoginSuccess }) {
@@ -9,6 +9,7 @@ export default function LoginPage({ onLoginSuccess }) {
   const [selectedRole, setSelectedRole] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("expired")) setError("Your session expired. Sign in again and open your receipt by ID."); }, []);
   const [showPassword, setShowPassword] = useState(false);
 
   const handleLogin = async (e) => {

@@ -28,7 +28,7 @@ from database import (
     init_db, get_db, configure_database, dispose_database, SessionLocal,
     User, Product, Batch, Carton, StockLedger, ChallanOrder, ChallanItem,
     Location, HandlingUnit, NonStockInvoiceLine, ApprovalRequest,
-    QCHold, SystemSetting, InwardReceipt, InwardReceiptLine, RevokedToken, StockTransfer,
+    QCHold, SystemSetting, InwardReceipt, InwardReceiptLine, InwardCartonDraft, RevokedToken, StockTransfer,
     StockReturn, IdempotencyRecord
 )
 from runtime_config import load_runtime_settings, parse_cors_origins
@@ -72,6 +72,9 @@ def _permission_for(method: str, path: str):
         ("GET", "/api/inventory/stats"): "dashboard",
         ("GET", "/api/inventory/items"): "inventory",
         ("GET", "/api/locations"): "inventory",
+        ("GET", "/api/inward/locations"): "inward",
+        ("POST", "/api/inward/master/product"): "inventory",
+        ("POST", "/api/inward/master/location"): "inventory",
         ("GET", "/api/inventory/batches"): "batches",
         ("POST", "/api/inward/upload-invoice"): "inward",
         ("POST", "/api/inward/verify-carton-item"): "inward:verify",
@@ -97,6 +100,10 @@ def _permission_for(method: str, path: str):
         return "orders:read"
     if method == "GET" and re.fullmatch(r"/api/labels/carton/\d+", path):
         return "inventory"
+    if method == "GET" and re.fullmatch(r"/api/inward/\d+", path):
+        return "inward"
+    if method == "POST" and re.fullmatch(r"/api/inward/\d+/lines/\d+/recount", path):
+        return "inward:verify"
     if method == "POST" and re.fullmatch(r"/api/inward/\d+/review", path):
         return "inward:review"
     if method == "POST" and re.fullmatch(r"/api/inward/\d+/post-grn", path):
@@ -877,6 +884,77 @@ def parse_mask_invoice_text(text: str) -> dict:
     }
 
 
+@app.get("/api/inward/locations")
+def inward_locations(db: Session = Depends(get_db)):
+    return [{"name": loc.name, "floor": loc.floor} for loc in
+            db.query(Location).filter(Location.is_active.is_(True)).order_by(Location.name).all()]
+
+
+@app.post("/api/inward/master/product")
+def create_inward_product(req: dict, request: Request, db: Session = Depends(get_db)):
+    actor = _principal(request)
+    name = str(req.get("name") or "").strip()
+    sku = str(req.get("sku") or "").strip()
+    hsn = str(req.get("hsn_code") or "").strip()
+    pack = str(req.get("pack_size") or "").strip()
+    if not name or len(name) > 150 or not sku or len(sku) > 50 or not hsn or len(hsn) > 20 or not pack or len(pack) > 50:
+        raise HTTPException(status_code=422, detail="Product name, SKU, HSN and pack size are required within their length limits")
+    if db.query(Product).filter((Product.name == name) | (Product.sku == sku)).first():
+        raise HTTPException(status_code=409, detail="Product name or SKU already exists; use the existing product master")
+    db.add(Product(name=name, sku=sku, hsn_code=hsn, pack_size=pack))
+    db.add(StockLedger(action="PRODUCT_MASTER_CREATE", quantity_changed=0, balance_after=0,
+                       reference_id=f"SKU:{sku}", operator=actor["username"], notes=f"Product master created: {name}"))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Product could not be created; check for duplicate name or SKU")
+    return {"status": "success"}
+
+
+@app.post("/api/inward/master/location")
+def create_inward_location(req: dict, request: Request, db: Session = Depends(get_db)):
+    actor = _principal(request)
+    name = str(req.get("name") or "").strip()
+    if not re.fullmatch(r"BASEMENT-[A-Z0-9-]{1,40}", name):
+        raise HTTPException(status_code=422, detail="Use a configured basement code such as BASEMENT-A")
+    if db.query(Location).filter_by(name=name).first():
+        raise HTTPException(status_code=409, detail="Location already exists")
+    db.add(Location(name=name, floor="Basement", location_type="space", is_active=True))
+    db.add(StockLedger(action="LOCATION_MASTER_CREATE", quantity_changed=0, balance_after=0,
+                       reference_id=name, operator=actor["username"], notes="Basement location created"))
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Location could not be created; check for duplicates")
+    return {"status": "success"}
+
+
+@app.get("/api/inward/{receipt_id}")
+def get_inward_receipt(receipt_id: int, db: Session = Depends(get_db)):
+    receipt = db.query(InwardReceipt).filter_by(id=receipt_id).first()
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Inward receipt not found")
+    lines = db.query(InwardReceiptLine).filter_by(receipt_id=receipt_id).order_by(InwardReceiptLine.id).all()
+    items = []
+    for line in lines:
+        drafts = db.query(InwardCartonDraft).filter_by(line_id=line.id).order_by(InwardCartonDraft.id).all()
+        approval = db.query(ApprovalRequest).filter_by(reference_id=f"INWARD-{receipt_id}-LINE-{line.id}").order_by(ApprovalRequest.id.desc()).first()
+        items.append({"id": line.id, "product_name": line.product_name, "batch_number": line.batch_number,
+                      "hsn_code": line.hsn_code, "mfg_date": line.mfg_date, "expiry_date": line.expiry_date,
+                      "declared_quantity": line.declared_quantity, "counted_quantity": line.counted_quantity,
+                      "verified_quantity": line.verified_quantity, "carton_count": line.carton_count,
+                      "location": line.location, "pack_size": line.pack_size,
+                      "rate": float(line.rate) if line.rate is not None else None,
+                      "mrp": float(line.mrp) if line.mrp is not None else None,
+                      "review_status": line.review_status,
+                      "approval": {"id": approval.id, "status": approval.status} if approval else None,
+                      "cartons": [{"id": d.id, "qr_code": d.qr_code, "quantity": d.quantity, "carton_id": d.carton_id} for d in drafts]})
+    return {"receipt_id": receipt.id, "invoice_number": receipt.invoice_number, "receipt_status": receipt.status,
+            "reviewed_by": receipt.reviewed_by, "verified_by": receipt.verified_by, "lines": items}
+
+
 @app.post("/api/inward/{receipt_id}/review")
 def review_inward_receipt(receipt_id: int, request: Request, req: dict, db: Session = Depends(get_db)):
     """Human-confirm OCR values and create receipt lines; this never posts stock."""
@@ -931,45 +1009,71 @@ def verify_carton_item(req: dict, request: Request, db: Session = Depends(get_db
     actor = _principal(request)
     receipt_id = req.get("receipt_id")
     line_id = req.get("line_id")
-    quantity = req.get("total_quantity")
-    carton_count = req.get("carton_count")
+    quantities = req.get("carton_quantities")
     location_name = req.get("allocated_space")
-    if not isinstance(receipt_id, int) or not isinstance(line_id, int):
-        raise HTTPException(status_code=422, detail="receipt_id and line_id from the reviewed invoice are required")
-    if not isinstance(quantity, int) or quantity <= 0 or not isinstance(carton_count, int) or carton_count <= 0:
-        raise HTTPException(status_code=422, detail="Positive physical quantity and carton count are required")
-    if not location_name:
-        raise HTTPException(status_code=422, detail="A configured floor/rack location is required")
-    receipt = db.query(InwardReceipt).filter(InwardReceipt.id == receipt_id).with_for_update().first()
-    line = db.query(InwardReceiptLine).filter(
-        InwardReceiptLine.id == line_id,
-        InwardReceiptLine.receipt_id == receipt_id,
-    ).with_for_update().first()
+    reason = str(req.get("discrepancy_reason") or "").strip()
+    if type(receipt_id) is not int or type(line_id) is not int:
+        raise HTTPException(status_code=422, detail="receipt_id and line_id are required")
+    if not isinstance(quantities, list) or not 1 <= len(quantities) <= 500 or any(type(q) is not int or q <= 0 or q > 2147483647 for q in quantities) or sum(quantities) > 2147483647:
+        raise HTTPException(status_code=422, detail="Enter 1 to 500 positive whole-number quantities, one per physical carton")
+    receipt = db.query(InwardReceipt).filter_by(id=receipt_id).with_for_update().first()
+    line = db.query(InwardReceiptLine).filter_by(id=line_id, receipt_id=receipt_id).with_for_update().first()
     if receipt is None or line is None:
         raise HTTPException(status_code=404, detail="Reviewed receipt line not found")
-    if receipt.status not in {"REVIEWED", "PHYSICAL_REVIEW"} or line.review_status != "REVIEWED":
-        raise HTTPException(status_code=409, detail="Receipt line must be human-reviewed before quantity counting")
+    if receipt.status not in {"REVIEWED", "PHYSICAL_REVIEW"} or line.review_status != "REVIEWED" or line.counted_quantity is not None:
+        raise HTTPException(status_code=409, detail="Line must be reviewed and not already counted")
     location = db.query(Location).filter(Location.name == location_name, Location.is_active.is_(True)).first()
-    if location is None:
-        raise HTTPException(status_code=422, detail="Location is not configured or is inactive")
+    if location is None or location.floor.strip().lower() != "basement":
+        raise HTTPException(status_code=422, detail="An active configured basement location is required for inward")
+    quantity = sum(quantities)
+    if quantity != line.declared_quantity and not reason:
+        raise HTTPException(status_code=422, detail="A discrepancy reason is required when physical and invoice quantities differ")
+    if len(reason) > 500:
+        raise HTTPException(status_code=422, detail="Discrepancy reason is too long")
     line.counted_quantity = quantity
     line.counted_by = actor["username"]
-    line.carton_count = carton_count
+    line.carton_count = len(quantities)
     line.location = location.name
+    for q in quantities:
+        db.add(InwardCartonDraft(line_id=line.id, quantity=q, qr_code=f"WMSQR:{uuid.uuid4()}"))
+    db.add(StockLedger(action="INWARD_COUNT", quantity_changed=0, balance_after=0,
+                       source_location="INWARD_BAY", destination_location=location.name,
+                       reference_id=f"INWARD-{receipt.id}-LINE-{line.id}", operator=actor["username"],
+                       notes=f"Invoice {line.declared_quantity}; physical count {quantity}; reason: {reason or 'no variance'}"))
     receipt.status = "PHYSICAL_REVIEW"
     db.commit()
-    return {
-        "status": "success",
-        "message": "Physical count recorded; independent checker and GRN posting are still required",
-        "receipt_id": receipt.id,
-        "line_id": line.id,
-        "allocated_space": line.location,
-        "cartons": [],
-        "strips_per_carton": quantity // carton_count,
-        "quantity_remainder": quantity % carton_count,
-        "discrepancy_approval": quantity != line.declared_quantity,
-        "stock_posted": False,
-    }
+    return {"status": "success", "receipt_id": receipt.id, "line_id": line.id,
+            "discrepancy_approval": quantity != line.declared_quantity, "stock_posted": False}
+
+
+@app.post("/api/inward/{receipt_id}/lines/{line_id}/recount")
+def reset_inward_count(receipt_id: int, line_id: int, req: dict, request: Request, db: Session = Depends(get_db)):
+    """Invalidate unposted draft QR identities before recording corrected carton counts."""
+    actor = _principal(request)
+    reason = str(req.get("reason") or "").strip()
+    if not reason or len(reason) > 500:
+        raise HTTPException(status_code=422, detail="A reason of 1-500 characters is required")
+    receipt = db.query(InwardReceipt).filter_by(id=receipt_id).with_for_update().first()
+    line = db.query(InwardReceiptLine).filter_by(id=line_id, receipt_id=receipt_id).with_for_update().first()
+    if not receipt or not line:
+        raise HTTPException(status_code=404, detail="Receipt line not found")
+    if receipt.status != "PHYSICAL_REVIEW" or line.verified_quantity is not None or line.counted_quantity is None:
+        raise HTTPException(status_code=409, detail="Only counted, unverified lines may be reset")
+    drafts = db.query(InwardCartonDraft).filter_by(line_id=line_id).all()
+    identifiers = [d.qr_code for d in drafts]
+    if any(d.carton_id is not None for d in drafts):
+        raise HTTPException(status_code=409, detail="Posted cartons cannot be reset")
+    for draft in drafts:
+        db.delete(draft)
+    db.add(StockLedger(action="INWARD_RECOUNT_RESET", quantity_changed=0, balance_after=0,
+                       reference_id=f"INWARD-{receipt_id}-LINE-{line_id}", operator=actor["username"],
+                       notes=f"Reason: {reason}. Invalidated draft QR IDs: {', '.join(identifiers)}"))
+    line.counted_quantity = None
+    line.counted_by = None
+    line.carton_count = None
+    line.location = None
+    db.commit()
+    return {"status": "success", "invalidated_qr_count": len(identifiers)}
 
 
 @app.post("/api/inward/{receipt_id}/post-grn")
@@ -1019,6 +1123,10 @@ def post_inward_grn(receipt_id: int, request: Request, db: Session = Depends(get
                 )
                 db.add(batch)
                 db.flush()
+            if _expiry_date(batch.expiry_date) != _expiry_date(line.expiry_date) or batch.mfg_date != line.mfg_date:
+                raise HTTPException(status_code=409, detail=f"Batch {line.batch_number} dates conflict with existing batch master")
+            if not _expiry_date(batch.expiry_date) or _expiry_date(batch.expiry_date) < date.today():
+                raise HTTPException(status_code=409, detail=f"Batch {line.batch_number} expiry is invalid or expired")
             if batch.qc_status != "RELEASED" or batch.is_locked:
                 raise HTTPException(status_code=409, detail=f"Batch {line.batch_number} is not eligible for GRN posting")
             location = db.query(Location).filter(
@@ -1027,15 +1135,12 @@ def post_inward_grn(receipt_id: int, request: Request, db: Session = Depends(get
             ).first()
             if location is None:
                 raise HTTPException(status_code=422, detail=f"Configured active location is required for receipt line {line.id}")
-            count = line.carton_count or 0
-            if count <= 0 or line.verified_quantity is None or line.verified_quantity <= 0:
-                raise HTTPException(status_code=422, detail=f"Positive verified quantity and carton count required for line {line.id}")
-            each, remainder = divmod(line.verified_quantity, count)
-            for index in range(count):
-                carton_quantity = each + (1 if index < remainder else 0)
-                if carton_quantity == 0:
-                    continue
-                qr_code = f"WMSQR:{uuid.uuid4()}"
+            drafts = db.query(InwardCartonDraft).filter_by(line_id=line.id).order_by(InwardCartonDraft.id).all()
+            if not drafts or len(drafts) != line.carton_count or sum(d.quantity for d in drafts) != line.verified_quantity:
+                raise HTTPException(status_code=409, detail=f"Verified per-carton quantities required for line {line.id}; recount legacy drafts")
+            for draft in drafts:
+                carton_quantity = draft.quantity
+                qr_code = draft.qr_code
                 carton = Carton(
                     batch_id=batch.id,
                     epc=None,
@@ -1049,6 +1154,7 @@ def post_inward_grn(receipt_id: int, request: Request, db: Session = Depends(get
                 )
                 db.add(carton)
                 db.flush()
+                draft.carton_id = carton.id
                 db.add(StockLedger(
                     carton_id=carton.id,
                     action="INWARD_GRN_CARTON",
@@ -1105,8 +1211,20 @@ def physical_verification(req: dict, request: Request, db: Session = Depends(get
             raise HTTPException(status_code=409, detail="Operator count must be recorded before independent verification")
         if actor["username"] in {receipt.reviewed_by, line.counted_by}:
             raise HTTPException(status_code=403, detail="Reviewer, counter, and independent checker must be different users")
+        other_checker = db.query(InwardReceiptLine).filter(InwardReceiptLine.receipt_id == receipt_id,
+            InwardReceiptLine.verified_by.isnot(None), InwardReceiptLine.verified_by != actor["username"]).first()
+        if other_checker:
+            raise HTTPException(status_code=409, detail="The same independent checker must check every line in this receipt")
         if expected_qty is not None and expected_qty != line.declared_quantity:
             raise HTTPException(status_code=409, detail="Expected quantity does not match the reviewed invoice quantity")
+        drafts = db.query(InwardCartonDraft).filter_by(line_id=line.id).order_by(InwardCartonDraft.id).all()
+        confirmed = req.get("carton_quantities")
+        if not drafts or not isinstance(confirmed, list) or any(type(q) is not int for q in confirmed) or confirmed != [d.quantity for d in drafts]:
+            raise HTTPException(status_code=409, detail="Checker must independently confirm every carton quantity; contact an administrator if it differs")
+        if actual_qty != sum(confirmed):
+            raise HTTPException(status_code=422, detail="Checker total must equal carton quantities")
+        if line.verified_quantity is not None:
+            raise HTTPException(status_code=409, detail="Line has already been independently verified")
         variance = actual_qty - line.declared_quantity
         counter_variance = actual_qty - line.counted_quantity
         line.verified_quantity = actual_qty

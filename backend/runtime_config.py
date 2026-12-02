@@ -14,7 +14,7 @@ SOURCE_ROLE_PERMISSIONS = {
     "picker": frozenset({"orders:read", "picking"}),
     "packer": frozenset({"orders:read", "picking", "picking:check", "picking:pack"}),
     "dispatcher": frozenset({"orders:read", "dispatch"}),
-    "operator": frozenset({"inward", "inward:review"}),
+    "operator": frozenset({"inward", "inward:review", "inward:verify"}),
     "admin": frozenset({
         "dashboard", "inventory", "inward", "inward:check", "inward:post-grn",
         "inward:review", "inward:verify", "picking", "picking:check",
@@ -26,7 +26,7 @@ SOURCE_ROLE_PERMISSIONS = {
             "dashboard", "inventory", "inward", "inward:check", "inward:post-grn",
             "inward:review", "inward:verify", "picking", "picking:check",
             "picking:pack", "orders:read", "dispatch", "batches", "batches:qc",
-            "inventory:transfer", "returns", "audit",
+            "inventory:transfer", "returns", "audit", "approvals:read", "approvals:write",
         }
     ),
 }

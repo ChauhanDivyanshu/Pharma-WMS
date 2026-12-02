@@ -52,3 +52,10 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #6f797b;
 }
+
+@media print {
+  body * { visibility: hidden !important; }
+  #inward-print-label, #inward-print-label * { visibility: visible !important; }
+  #inward-print-label { position: fixed; left: 0; top: 0; width: 100%; color: #000; }
+  @page { margin: 5mm; }
+}

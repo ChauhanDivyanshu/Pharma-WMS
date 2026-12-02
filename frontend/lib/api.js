@@ -9,7 +9,13 @@ export async function apiFetch(path, options = {}) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  return fetch(path, { ...options, headers });
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401 && path !== "/api/auth/login" && typeof window !== "undefined") {
+    window.sessionStorage.removeItem("pharma-wms-access-token");
+    window.sessionStorage.removeItem("pharma-wms-user");
+    window.location.assign("/login?expired=1");
+  }
+  return response;
 }
 
 export async function apiJson(response) {
